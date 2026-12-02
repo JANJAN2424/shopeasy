@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { getShopApi, postShopApi, ShopApiError } from "../lib/shop-api";
 
 type IconName =
   | "grid"
@@ -40,11 +42,65 @@ function Icon({ name }: { name: IconName }) {
   );
 }
 
-const orders = [
-  { id: "#SE-28491", product: "Everyday Ceramic Mug", date: "Nov 28, 2026", total: "$24.00", status: "In transit", tone: "transit" },
-  { id: "#SE-28376", product: "Botanical Room Mist", date: "Nov 24, 2026", total: "$18.50", status: "Delivered", tone: "delivered" },
-  { id: "#SE-28102", product: "Linen Market Tote", date: "Nov 17, 2026", total: "$32.00", status: "Delivered", tone: "delivered" },
-];
+type DashboardOrder = {
+  id: string;
+  product: string;
+  created_at: string;
+  total_amount: number;
+  status: string;
+};
+
+type DashboardAddress = {
+  phone: string;
+  street_address: string;
+  address_line_2: string | null;
+  city: string;
+  province: string;
+  postal_code: string;
+  country: string;
+} | null;
+
+type DashboardProfile = {
+  id: number;
+  name: string;
+  email: string;
+  role: "customer" | "admin";
+  address: DashboardAddress;
+  orders: DashboardOrder[];
+};
+
+function isDashboardProfile(value: unknown): value is DashboardProfile {
+  if (typeof value !== "object" || value === null || !("id" in value) || !("name" in value) || !("email" in value) || !("role" in value) || !("address" in value) || !("orders" in value)) {
+    return false;
+  }
+
+  const validAddress = value.address === null || (
+    typeof value.address === "object"
+    && value.address !== null
+    && "phone" in value.address && typeof value.address.phone === "string"
+    && "street_address" in value.address && typeof value.address.street_address === "string"
+    && "address_line_2" in value.address && (typeof value.address.address_line_2 === "string" || value.address.address_line_2 === null)
+    && "city" in value.address && typeof value.address.city === "string"
+    && "province" in value.address && typeof value.address.province === "string"
+    && "postal_code" in value.address && typeof value.address.postal_code === "string"
+    && "country" in value.address && typeof value.address.country === "string"
+  );
+
+  return typeof value.id === "number"
+    && typeof value.name === "string"
+    && typeof value.email === "string"
+    && (value.role === "customer" || value.role === "admin")
+    && validAddress
+    && Array.isArray(value.orders)
+    && value.orders.every((order: unknown) =>
+      typeof order === "object"
+      && order !== null
+      && "id" in order && typeof order.id === "string"
+      && "product" in order && typeof order.product === "string"
+      && "created_at" in order && typeof order.created_at === "string"
+      && "total_amount" in order && typeof order.total_amount === "number"
+      && "status" in order && typeof order.status === "string");
+}
 
 const recommendations = [
   { name: "Sunday Ceramic Vase", category: "Home & living", price: "$38.00", art: "vase", symbol: "✿" },
@@ -52,23 +108,122 @@ const recommendations = [
   { name: "Soft Day Planter", category: "Home & living", price: "$29.00", art: "planter", symbol: "❋" },
 ];
 
-const chart = [
-  { day: "Mon", value: 34 },
-  { day: "Tue", value: 51 },
-  { day: "Wed", value: 39 },
-  { day: "Thu", value: 76 },
-  { day: "Fri", value: 55 },
-  { day: "Sat", value: 92 },
-  { day: "Sun", value: 46 },
-];
+const emptyOrders: DashboardOrder[] = [];
+
+const priceFormatter = new Intl.NumberFormat("en-PH", {
+  style: "currency",
+  currency: "PHP",
+  maximumFractionDigits: 2,
+});
+
+function formatOrderDate(date: string) {
+  const parsedDate = new Date(date);
+  return Number.isNaN(parsedDate.getTime())
+    ? "Date unavailable"
+    : parsedDate.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" });
+}
+
+function formatOrderStatus(status: string) {
+  return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
 
 export default function Dashboard() {
+  const router = useRouter();
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profile, setProfile] = useState<DashboardProfile | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadProfile() {
+      try {
+        const result = await getShopApi("me");
+        if (!isDashboardProfile(result.user)) {
+          throw new Error("Your account information could not be read.");
+        }
+        if (result.user.role === "admin") {
+          router.replace("/admin");
+          return;
+        }
+        if (active) {
+          setProfile(result.user);
+        }
+      } catch (error) {
+        if (error instanceof ShopApiError && error.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : "Could not load your account.");
+        }
+      }
+    }
+
+    void loadProfile();
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      await postShopApi("logout");
+      router.replace("/");
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : "Could not sign out. Please try again.");
+      setSigningOut(false);
+    }
+  }
+
+  const orders = profile?.orders ?? emptyOrders;
   const filteredOrders = useMemo(
-    () => orders.filter((order) => `${order.id} ${order.product} ${order.status}`.toLowerCase().includes(search.toLowerCase())),
-    [search],
+    () => orders.filter((order) => `${order.id} ${order.product} ${order.status}`.toLowerCase().includes(search.toLowerCase().trim())),
+    [orders, search],
   );
+  const activeOrders = orders.filter((order) => ["pending", "processing", "shipped", "in transit"].includes(order.status.toLowerCase())).length;
+  const totalSpent = orders.reduce((total, order) => total + order.total_amount, 0);
+
+  if (loadError) {
+    return (
+      <main className="dashboard-gate">
+        <div className="dashboard-gate-card">
+          <h1>Could not load your dashboard</h1>
+          <p>{loadError}</p>
+          <Link className="button" href="/">Back to shop</Link>
+        </div>
+      </main>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <main className="dashboard-gate" aria-live="polite">
+        <div className="dashboard-gate-card">
+          <span className="eyebrow"><span className="eyebrow-dot" /> ShopEasy</span>
+          <h1>Loading your dashboard…</h1>
+          <p>Checking your account.</p>
+        </div>
+      </main>
+    );
+  }
+
+  const firstName = profile.name.trim().split(/\s+/)[0] || profile.name;
+  const initials = profile.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  const addressLines = profile.address
+    ? [
+      profile.address.street_address,
+      profile.address.address_line_2,
+      `${profile.address.city}, ${profile.address.province} ${profile.address.postal_code}`,
+      profile.address.country,
+    ].filter(Boolean)
+    : [];
 
   const navItems: { label: string; href: string; icon: IconName; active?: boolean }[] = [
     { label: "Overview", href: "#overview", icon: "grid", active: true },
@@ -97,7 +252,7 @@ export default function Dashboard() {
             >
               <Icon name={item.icon} />
               <span>{item.label}</span>
-              {item.label === "My orders" && <span className="nav-count">2</span>}
+              {item.label === "My orders" && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </a>
           ))}
         </nav>
@@ -109,7 +264,6 @@ export default function Dashboard() {
           <a href="mailto:hello@shopeasy.example">Contact support <span>→</span></a>
         </div>
 
-        <Link className="sidebar-signout" href="/login">↗ <span>Sign out</span></Link>
       </aside>
 
       {menuOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
@@ -139,19 +293,31 @@ export default function Dashboard() {
             <Icon name="bell" />
             <span />
           </button>
-          <div className="dashboard-user">
-            <div className="user-avatar">JT</div>
-            <div className="user-details"><strong>Jamie Taylor</strong><span>Good things member</span></div>
-            <Icon name="chevron" />
-          </div>
+          <details className="dashboard-account-menu">
+            <summary className="dashboard-user">
+              <span className="user-avatar">{initials}</span>
+              <span className="user-details"><strong>{profile.name}</strong><span>{profile.email}</span></span>
+              <Icon name="chevron" />
+            </summary>
+            <div className="dashboard-account-dropdown">
+              <div className="dashboard-account-dropdown-user">
+                <strong>{profile.name}</strong>
+                <span>{profile.email}</span>
+              </div>
+              <button type="button" onClick={handleSignOut} disabled={signingOut}>
+                <span aria-hidden="true">↗</span>
+                {signingOut ? "Signing out..." : "Sign out"}
+              </button>
+            </div>
+          </details>
         </header>
 
         <div className="dashboard-content">
           <section className="dashboard-welcome">
             <div>
-              <span className="dashboard-date">MONDAY, NOVEMBER 30, 2026</span>
-              <h1>Good morning, Jamie <span>✦</span></h1>
-              <p>Here’s a little look at your ShopEasy lately.</p>
+              <span className="dashboard-date">YOUR SHOPPING ACCOUNT</span>
+              <h1>Welcome, {firstName} <span>✦</span></h1>
+              <p>Here’s a little look at your ShopEasy account.</p>
             </div>
             <Link className="button dashboard-shop-button" href="/">Explore the shop <Icon name="arrow" /></Link>
           </section>
@@ -159,21 +325,21 @@ export default function Dashboard() {
           <section className="dashboard-stats" aria-label="Account summary">
             <article className="stat-card">
               <div className="stat-card-heading"><span>Active orders</span><span className="stat-icon stat-icon-green"><Icon name="bag" /></span></div>
-              <strong className="stat-number">2</strong>
-              <span className="stat-detail"><span className="status-dot" /> One on its way to you</span>
+              <strong className="stat-number">{activeOrders}</strong>
+              <span className="stat-detail"><span className="status-dot" /> {activeOrders === 1 ? "One order is being prepared" : activeOrders > 1 ? "Orders being prepared" : "No active orders right now"}</span>
             </article>
             <article className="stat-card">
-              <div className="stat-card-heading"><span>Good things points</span><span className="stat-icon stat-icon-peach">✳</span></div>
-              <strong className="stat-number">240 <small>pts</small></strong>
-              <span className="stat-detail">60 points until your next reward</span>
-              <div className="points-progress"><span /></div>
+              <div className="stat-card-heading"><span>Total spent</span><span className="stat-icon stat-icon-peach">₱</span></div>
+              <strong className="stat-number">{priceFormatter.format(totalSpent)}</strong>
+              <span className="stat-detail">Across your ShopEasy orders</span>
             </article>
             <article className="stat-card">
-              <div className="stat-card-heading"><span>Saved for later</span><span className="stat-icon stat-icon-lilac"><Icon name="heart" /></span></div>
-              <strong className="stat-number">4 <small>items</small></strong>
-              <a className="stat-detail stat-link" href="#saved">Take another look <span>→</span></a>
+              <div className="stat-card-heading"><span>Orders placed</span><span className="stat-icon stat-icon-lilac"><Icon name="bag" /></span></div>
+              <strong className="stat-number">{orders.length}</strong>
+              <a className="stat-detail stat-link" href="#orders">View your orders <span>→</span></a>
             </article>
           </section>
+          {signOutError && <p className="dashboard-inline-error" role="alert">{signOutError}</p>}
 
           <section className="dashboard-columns">
             <div className="dashboard-primary-column">
@@ -185,17 +351,28 @@ export default function Dashboard() {
                 <div className="orders-table">
                   <div className="orders-table-head"><span>ORDER</span><span>DATE</span><span>TOTAL</span><span>STATUS</span></div>
                   {filteredOrders.map((order) => (
-                    <article className="order-row" key={order.id}>
-                      <div className="order-product">
-                        <div className={`order-thumb ${order.tone}`}><Icon name="bag" /></div>
-                        <div><strong>{order.product}</strong><span>{order.id}</span></div>
-                      </div>
-                      <span className="order-date">{order.date}</span>
-                      <strong className="order-total">{order.total}</strong>
-                      <span className={`order-status ${order.tone}`}>{order.tone === "transit" ? <Icon name="clock" /> : <span className="delivered-check">✓</span>}{order.status}</span>
-                    </article>
+                    (() => {
+                      const tone = order.status.toLowerCase() === "delivered" ? "delivered" : "transit";
+                      return (
+                        <article className="order-row" key={order.id}>
+                          <div className="order-product">
+                            <div className={`order-thumb ${tone}`}><Icon name="bag" /></div>
+                            <div><strong>{order.product || "ShopEasy order"}</strong><span>#{order.id}</span></div>
+                          </div>
+                          <span className="order-date">{formatOrderDate(order.created_at)}</span>
+                          <strong className="order-total">{priceFormatter.format(order.total_amount)}</strong>
+                          <span className={`order-status ${tone}`}>{tone === "transit" ? <Icon name="clock" /> : <span className="delivered-check">✓</span>}{formatOrderStatus(order.status)}</span>
+                        </article>
+                      );
+                    })()
                   ))}
-                  {filteredOrders.length === 0 && <p className="empty-orders">No orders match “{search}”. Try another search.</p>}
+                  {filteredOrders.length === 0 && (
+                    <p className="empty-orders">
+                      {orders.length === 0
+                        ? "You haven’t placed an order yet. Explore the shop to find something lovely."
+                        : `No orders match “${search}”. Try another search.`}
+                    </p>
+                  )}
                 </div>
               </section>
 
@@ -218,32 +395,25 @@ export default function Dashboard() {
 
             <div className="dashboard-secondary-column">
               <section className="rewards-card">
-                <div className="rewards-top"><span>GOOD THINGS CLUB</span><span className="rewards-star">✳</span></div>
-                <h2>Little rewards<br />add up.</h2>
-                <p>You’re just 60 points away from $5 off your next order.</p>
-                <div className="rewards-progress-label"><span>240 / 300 points</span><span>80%</span></div>
-                <div className="rewards-progress"><span /></div>
-                <a href="#account">How points work <Icon name="arrow" /></a>
+                <div className="rewards-top"><span>YOUR ACCOUNT</span><span className="rewards-star">✳</span></div>
+                <h2>Good things,<br />all in one place.</h2>
+                <p>Signed in as {profile.email}</p>
+                <a href="#address">View delivery address <Icon name="arrow" /></a>
               </section>
 
               <section className="panel spending-panel">
-                <div className="panel-heading spending-heading"><div><h2>Your little trends</h2><p>Spending this week</p></div><span className="spending-period">7 days⌄</span></div>
-                <div className="spending-total">$86.50 <span>↓ 12%</span></div>
-                <div className="spending-chart" aria-label="Weekly spending chart">
-                  {chart.map((item) => (
-                    <div className="chart-column" key={item.day}>
-                      <div className="chart-track"><span style={{ height: `${item.value}%` }} /></div>
-                      <span>{item.day}</span>
-                    </div>
-                  ))}
-                </div>
+                <div className="panel-heading spending-heading"><div><h2>Your orders</h2><p>Account summary</p></div></div>
+                <div className="spending-total">{orders.length} <span>{orders.length === 1 ? "order" : "orders"}</span></div>
+                <p className="dashboard-spending-note">You’ve spent {priceFormatter.format(totalSpent)} so far.</p>
               </section>
 
               <section className="panel address-panel" id="address">
-                <div className="address-heading"><span className="address-pin"><Icon name="pin" /></span><a href="#account">Edit</a></div>
+                <div className="address-heading"><span className="address-pin"><Icon name="pin" /></span></div>
                 <span className="address-label">DEFAULT DELIVERY ADDRESS</span>
-                <strong>Jamie Taylor</strong>
-                <p>24 Maple Street, Apt 3B<br />Portland, OR 97205</p>
+                <strong>{profile.name}</strong>
+                <p>{addressLines.length > 0
+                  ? addressLines.map((line) => <span key={line}>{line}<br /></span>)
+                  : "No delivery address saved."}</p>
               </section>
             </div>
           </section>
